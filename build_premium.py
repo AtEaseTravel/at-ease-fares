@@ -36,6 +36,84 @@ def jcurl(*a, **k):
     raise RuntimeError("bad json from %s" % a[0])
 
 
+SEA = re.compile(r"cruising|at sea|sailing time|sea day|scenic cruising|crossing|marina day|beach day|day at sea|international date line", re.I)
+
+
+def portcount(names, *ends):
+    """Distinct real ports of call, not counting sea days or the embark/disembark ports."""
+    skip = {(e or "").split(",")[0].split("(")[0].strip().lower() for e in ends if e}
+    seen = set()
+    for n in names:
+        k = str(n or "").split(",")[0].split("(")[0].strip().lower()
+        if k and not SEA.search(k) and k not in skip:
+            seen.add(k)
+    return len(seen)
+
+
+def pct(vals, v, low_is_good):
+    """Share of values this one beats (0..1)."""
+    if len(vals) < 2:
+        return 0.5
+    better = sum(1 for x in vals if (x > v if low_is_good else x < v))
+    return better / (len(vals) - 1)
+
+
+def picks(sailings):
+    """Four daily picks from one line's sailings (every rule uses only the line's own published fares)."""
+    up = [s for s in sailings if s.get("suite") and s.get("nights")]
+    if not up:
+        return {}
+    for s in up:
+        s["pn"] = s["suite"] / s["nights"]
+    out, used = {}, set()
+
+    def take(key, s, why):
+        if s:
+            out[key] = {"id": s["id"], "why": why}
+            used.add(s["id"])
+
+    lo = min(up, key=lambda s: (s["suite"], s["date"]))
+    take("lowest", lo, "The lowest suite fare on any upcoming sailing.")
+    week = [s for s in up if s["nights"] >= 7 and s["id"] not in used] or [s for s in up if s["id"] not in used]
+    if week:
+        bv = min(week, key=lambda s: (s["pn"], s["date"]))
+        take("value", bv, "The lowest suite fare per night on a voyage of a week or longer.")
+    # best suite deal: furthest below the usual fare for the same voyage on other dates
+    groups = {}
+    for s in up:
+        groups.setdefault((s.get("grp") or s.get("name"), s.get("ship"), s["nights"]), []).append(s)
+    best, gap = None, 0
+    for g in groups.values():
+        if len(g) < 3:
+            continue
+        fares = sorted(x["suite"] for x in g)
+        med = fares[len(fares) // 2]
+        for x in g:
+            if x["id"] in used:
+                continue
+            d = 1 - x["suite"] / med
+            if d > gap:
+                best, gap, bmed = x, d, med
+    if best and gap >= 0.08:
+        take("deal", best, "%d%% under the usual suite fare for this voyage on its other dates." % round(gap * 100))
+        out["deal"]["usual"] = round(bmed)
+    # best of the best: strongest mix of nightly price, ports and time on board, a week or longer
+    pool = [s for s in up if s["nights"] >= 7 and s["id"] not in used]
+    if pool:
+        pns = [s["pn"] for s in pool]; nts = [s["nights"] for s in pool]
+        has_ports = any(s.get("ports") for s in pool)
+        pts = [s.get("ports", 0) for s in pool]
+        def score(s):
+            if has_ports:
+                return 0.5 * pct(pns, s["pn"], True) + 0.3 * pct(pts, s.get("ports", 0), False) + 0.2 * pct(nts, s["nights"], False)
+            return 0.6 * pct(pns, s["pn"], True) + 0.4 * pct(nts, s["nights"], False)
+        bb = max(pool, key=lambda s: (score(s), -s["pn"]))
+        take("best", bb, "The strongest mix of nightly price, ports and time on board right now.")
+    for s in up:
+        s.pop("pn", None)
+    return out
+
+
 def keep(s):
     return s["suite"] and s["date"] >= TODAY.isoformat()
 
@@ -43,7 +121,7 @@ def keep(s):
 # ---------------- Celebrity ----------------
 def celebrity():
     q = ("query($filters:String,$pagination:CruiseSearchPagination){cruiseSearch(filters:$filters,pagination:$pagination)"
-         "{results{total cruises{id masterSailing{itinerary{name totalNights destination{name} departurePort{name} ship{name}}} "
+         "{results{total cruises{id masterSailing{itinerary{name totalNights destination{name} departurePort{name} ship{name} days{ports{port{name}}}}} "
          "sailings{id sailDate stateroomClassPricing{stateroomClass{id} price{value}}}}}}}")
     hdr = ["brand: C", "content-type: application/json"]
     out, skip = [], 0
@@ -53,11 +131,12 @@ def celebrity():
         res = d["data"]["cruiseSearch"]["results"]
         for c in res["cruises"]:
             it = c["masterSailing"]["itinerary"]
+            cports = [pp["port"]["name"] for dday in (it.get("days") or []) for pp in (dday.get("ports") or []) if pp.get("port")]
             for s in c.get("sailings") or []:
                 p = {x["stateroomClass"]["id"]: (x["price"] or {}).get("value") for x in s["stateroomClassPricing"]}
                 row = {"id": s["id"], "date": s["sailDate"], "ship": it["ship"]["name"], "name": it["name"],
                        "nights": it["totalNights"], "from": (it.get("departurePort") or {}).get("name"),
-                       "region": (it.get("destination") or {}).get("name"),
+                       "region": (it.get("destination") or {}).get("name"), "ports": portcount(cports, (it.get("departurePort") or {}).get("name")),
                        "suite": round(p["DELUXE"]) if p.get("DELUXE") else None,
                        "balcony": round(p["BALCONY"]) if p.get("BALCONY") else None}
                 if keep(row):
@@ -94,7 +173,8 @@ def explora():
                    "date": (a.get("ec_prd_start_date_day") or "")[:10], "ship": (a.get("ec_prd_ship_name") or "").title().replace("Iii", "III").replace("Ii", "II").replace("Iv", "IV").replace("Vi", "VI"),
                    "name": p.get("ec_name"), "nights": int(a.get("ec_prd_duration_days") or 0) or None,
                    "from": a.get("ec_prd_start_port"), "to": a.get("ec_prd_end_port"),
-                   "region": a.get("ec_prd_destinationname_ga"),
+                   "region": a.get("ec_prd_destinationname_ga"), "grp": p.get("ec_item_group_id"),
+                   "ports": portcount(a.get("ec_prd_intermediate_ports_names") or [], a.get("ec_prd_start_port"), a.get("ec_prd_end_port")),
                    "suite": round(price) if price else None}
             if keep(row):
                 out.append(row)
@@ -114,6 +194,7 @@ def rcyc():
         row = {"id": v["voyageId"], "date": v["voyageStartDate"][:10], "ship": v["yachtName"].title(),
                "name": v["voyageName"], "nights": v.get("nights"), "from": v.get("voyageEmbarkPort"),
                "to": v.get("voyageDisembarkPort"), "region": v.get("voyageRegionExpansion"),
+               "ports": portcount(v.get("ports") or [], v.get("voyageEmbarkPort"), v.get("voyageDisembarkPort")),
                "suite": round(v["startingPrice"]) if v.get("startingPrice") and v.get("suiteAvailability", 1) else None}
         if keep(row):
             out.append(row)
@@ -134,6 +215,7 @@ def fourseasons():
             row = {"id": it["voyageId"], "date": it["fromDate"][:10], "ship": it.get("ship") or x.get("vesselName"),
                    "name": re.sub(r"\*", "", x.get("title") or x.get("voyage") or ""), "nights": it.get("sailDays"),
                    "from": (it.get("fromPort") or {}).get("name"), "to": (it.get("toPort") or {}).get("name"),
+                   "ports": portcount(x.get("sailActivities") or [], (it.get("fromPort") or {}).get("name"), (it.get("toPort") or {}).get("name")),
                    "region": (x.get("parentRegion") or [x.get("region") or ""])[0].replace("-", " ").title().replace(" And ", " & "), "slug": x.get("slug"),
                    "suite": round(it["price"]) if it.get("price") else None}
             if keep(row):
@@ -158,7 +240,7 @@ def scenic():
         for h in hits:
             for r in h.get("referenceIds") or []:
                 names[str(r)] = ((h.get("names") or [None])[0], (h.get("startCityNames") or [None])[0],
-                                 (h.get("endCityNames") or [None])[0])
+                                 (h.get("endCityNames") or [None])[0], (h.get("ships") or [None])[0])
         off += 500
         if len(hits) < 500:
             break
@@ -172,12 +254,12 @@ def scenic():
             if not x.get("isAvailable"):
                 continue
             br = (x.get("bestRate") or {}).get("displayPrice")
-            nm = names.get(str(x.get("tourId")), (None, None, None))
+            nm = names.get(str(x.get("tourId")), (None, None, None, None))
             try:
                 nights = (datetime.date.fromisoformat(x["returnDate"][:10]) - datetime.date.fromisoformat(x["departureDate"][:10])).days
             except Exception:
                 nights = None
-            row = {"id": x["departureCode"], "date": x["departureDate"][:10], "ship": None, "name": nm[0],
+            row = {"id": x["departureCode"], "date": x["departureDate"][:10], "ship": nm[3] if x.get("productLine") == "Ocean Cruising" else None, "grp": str(x.get("tourId")), "name": nm[0],
                    "nights": nights, "from": nm[1], "to": nm[2], "line": x.get("productLine"),
                    "region": x.get("productDestination"), "book": x.get("bookNowLink"),
                    "suite": round(br) if br else None}
@@ -198,6 +280,13 @@ def main(path):
             ln = fn()
             ln["sailings"].sort(key=lambda s: (s["date"], s["suite"]))
             ln["count"] = len(ln["sailings"])
+            pk = {}
+            if key == "scenic":
+                for lineName, tag in (("River Cruising", "river"), ("Ocean Cruising", "ocean")):
+                    pk[tag] = picks([x for x in ln["sailings"] if x.get("line") == lineName])
+            else:
+                pk = picks(ln["sailings"])
+            ln["picks"] = pk
             res["lines"][key] = ln
             print(key, ln["count"], file=sys.stderr)
         except Exception as e:  # keep yesterday's data for a line that fails
