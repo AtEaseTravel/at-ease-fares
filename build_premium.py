@@ -119,7 +119,33 @@ def keep(s):
 
 
 # ---------------- Celebrity ----------------
+CEL_RIVER = {"Celebrity Compass", "Celebrity Seeker", "Celebrity Wanderer", "Celebrity Roamer"}
+_cel = {}
+
+
+def celebrity_all():
+    if "rows" not in _cel:
+        _cel["rows"] = celebrity_raw()
+    return _cel["rows"]
+
+
 def celebrity():
+    rows = [dict(r) for r in celebrity_all() if not r["river"]]
+    for r in rows:
+        r.pop("river")
+    return {"name": "Celebrity Cruises", "suiteLabel": "The Retreat suites",
+            "basis": "per person, two sharing, including taxes and fees", "sailings": rows}
+
+
+def celebrityriver():
+    rows = [dict(r) for r in celebrity_all() if r["river"]]
+    for r in rows:
+        r.pop("river"); r.pop("balcony", None)
+    return {"name": "Celebrity River Cruises", "suiteLabel": "river suites",
+            "basis": "per person, two sharing, including taxes and fees", "sailings": rows}
+
+
+def celebrity_raw():
     q = ("query($filters:String,$pagination:CruiseSearchPagination){cruiseSearch(filters:$filters,pagination:$pagination)"
          "{results{total cruises{id masterSailing{itinerary{name totalNights destination{name} departurePort{name} ship{name} days{ports{port{name}}}}} "
          "sailings{id sailDate stateroomClassPricing{stateroomClass{id} price{value}}}}}}}")
@@ -138,14 +164,14 @@ def celebrity():
                        "nights": it["totalNights"], "from": (it.get("departurePort") or {}).get("name"),
                        "region": (it.get("destination") or {}).get("name"), "ports": portcount(cports, (it.get("departurePort") or {}).get("name")),
                        "suite": round(p["DELUXE"]) if p.get("DELUXE") else None,
-                       "balcony": round(p["BALCONY"]) if p.get("BALCONY") else None}
+                       "balcony": round(p["BALCONY"]) if p.get("BALCONY") else None,
+                       "river": bool(set(p) & {"RIVER_VIEW", "RIVER_INFINITE"}) or it["ship"]["name"] in CEL_RIVER}
                 if keep(row):
                     out.append(row)
         skip += 100
         if skip >= res["total"]:
             break
-    return {"name": "Celebrity Cruises", "suiteLabel": "The Retreat suites",
-            "basis": "per person, two sharing, including taxes and fees", "sailings": out}
+    return out
 
 
 # ---------------- Explora Journeys ----------------
@@ -274,7 +300,7 @@ def scenic():
 
 def main(path):
     res = {"updated": TODAY.isoformat(), "source": "Each line's own public booking site", "lines": {}}
-    for key, fn in [("celebrity", celebrity), ("explora", explora), ("rcyc", rcyc),
+    for key, fn in [("celebrity", celebrity), ("celebrityriver", celebrityriver), ("explora", explora), ("rcyc", rcyc),
                     ("fourseasons", fourseasons), ("scenic", scenic)]:
         try:
             ln = fn()
