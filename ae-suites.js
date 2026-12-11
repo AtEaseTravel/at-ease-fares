@@ -91,12 +91,25 @@
     if (feedKey === 'scenic') pk = pk[only === 'Ocean Cruising' ? 'ocean' : 'river'] || {};
     var own = el.getAttribute('data-ae-imgs');
     var imgs = own ? own.split('|').filter(Boolean) : [].map.call(document.querySelectorAll('.phg img'), function (i) { return i.currentSrc || i.src; }).filter(Boolean);
+    /* data-ae-rimgs: river-matched photos, e.g. Danube=url,url;Rhine=url. A sailing gets a photo from its own
+       river (exact region first, then each part of "Danube & Main"); otherwise a generic photo from data-ae-imgs. */
+    var rmap = {}, used = {};
+    (el.getAttribute('data-ae-rimgs') || '').split(';').forEach(function (p) { var k = p.indexOf('='); if (k > 0) rmap[p.slice(0, k).trim()] = p.slice(k + 1).split(',').map(function (u) { return u.trim(); }).filter(Boolean); });
+    var gi = 0;
+    function take(list) { for (var i = 0; i < list.length; i++) if (!used[list[i]]) { used[list[i]] = 1; return list[i]; } return ''; }
+    function pickImg(x) {
+      var r = x.region || '', cands = [r].concat(r.split(/\s*&\s*/));
+      for (var i = 0; i < cands.length; i++) { if (rmap[cands[i]]) { var u = take(rmap[cands[i]]); if (u) return u; } }
+      var g = take(imgs); if (g) return g;
+      return imgs.length ? imgs[(gi++) % imgs.length] : '';
+    }
     var order = [['best', 'Best of the best', 'bb'], ['lowest', 'Lowest priced', ''], ['value', 'Best value', ''], ['deal', 'Best suite deal', '']];
     var cards = order.filter(function (o) { return pk[o[0]] && by[pk[o[0]].id]; }).map(function (o, n) {
       var x = by[pk[o[0]].id], d = x.date.split('-');
       var meta = MON[+d[1] - 1] + ' ' + (+d[2]) + ', ' + d[0] + ' \u00b7 ' + x.nights + ' nights' + (x.ship ? ' \u00b7 ' + x.ship : '') + (x.ports ? ' \u00b7 ' + x.ports + ' ports' : '');
       var why = pk[o[0]].why + (o[0] === 'deal' && pk.deal.usual ? ' Usually about ' + money(pk.deal.usual) + '.' : '');
-      var bg = imgs.length ? ' style="background-image:url(\'' + imgs[n % imgs.length] + '\')"' : '';
+      var pic = pickImg(x, n);
+      var bg = pic ? ' style="background-image:url(\'' + pic + '\')"' : '';
       return '<a class="aesf-pk ' + o[2] + '" href="' + INTAKE + '" target="_blank" rel="noopener"' + bg + '><span class="aesf-t">' + o[1] + '</span><div class="aesf-c">' +
         '<div class="aesf-h">' + esc(tidy(x.name)) + '</div><div class="aesf-m">' + esc(meta) + '</div>' +
         '<div class="aesf-p">' + money(x.suite) + '<small>' + UNIT[line] + '</small></div><div class="aesf-w">' + esc(why) + '</div><span class="aesf-g">Price this suite \u2192</span></div></a>';
