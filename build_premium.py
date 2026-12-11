@@ -71,10 +71,15 @@ def picks(sailings):
         if s:
             out[key] = {"id": s["id"], "why": why}
             used.add(s["id"])
+            same.add((s.get("name"), s["date"]))
+
+    same = set()
+    for s in up:
+        s["_dup"] = lambda s=s: (s.get("name"), s["date"]) in same
 
     lo = min(up, key=lambda s: (s["suite"], s["date"]))
     take("lowest", lo, "The lowest suite fare on any upcoming sailing.")
-    week = [s for s in up if s["nights"] >= 7 and s["id"] not in used] or [s for s in up if s["id"] not in used]
+    week = [s for s in up if s["nights"] >= 7 and s["id"] not in used and not s["_dup"]()] or [s for s in up if s["id"] not in used and not s["_dup"]()]
     if week:
         bv = min(week, key=lambda s: (s["pn"], s["date"]))
         take("value", bv, "The lowest suite fare per night on a voyage of a week or longer.")
@@ -89,7 +94,7 @@ def picks(sailings):
         fares = sorted(x["suite"] for x in g)
         med = fares[len(fares) // 2]
         for x in g:
-            if x["id"] in used:
+            if x["id"] in used or x["_dup"]():
                 continue
             d = 1 - x["suite"] / med
             if d > gap:
@@ -98,7 +103,7 @@ def picks(sailings):
         take("deal", best, "%d%% under the usual suite fare for this voyage on its other dates." % round(gap * 100))
         out["deal"]["usual"] = round(bmed)
     # best of the best: strongest mix of nightly price, ports and time on board, a week or longer
-    pool = [s for s in up if s["nights"] >= 7 and s["id"] not in used]
+    pool = [s for s in up if s["nights"] >= 7 and s["id"] not in used and not s["_dup"]()]
     if pool:
         pns = [s["pn"] for s in pool]; nts = [s["nights"] for s in pool]
         has_ports = any(s.get("ports") for s in pool)
@@ -110,7 +115,7 @@ def picks(sailings):
         bb = max(pool, key=lambda s: (score(s), -s["pn"]))
         take("best", bb, "The strongest mix of nightly price, ports and time on board right now.")
     for s in up:
-        s.pop("pn", None)
+        s.pop("pn", None); s.pop("_dup", None)
     return out
 
 
@@ -298,10 +303,173 @@ def scenic():
             "basis": "per person, two sharing, as shown on Scenic's site", "sailings": out}
 
 
+# ---------------- AmaWaterways ----------------
+BLD = "https://cdn.builder.io/api/v3/content/%s?apiKey=eddad68ed57b4f8fb3d8a9411b32c38a&limit=100&offset=%d&includeUnpublished=false"
+ALG = "https://5LKP67PRY2-dsn.algolia.net/1/indexes/amaSitesSearch/query"
+ALGH = ["X-Algolia-Application-Id: 5LKP67PRY2", "X-Algolia-API-Key: 267892693e01cd8dd6369d966afdceb4"]  # public browser search key
+
+
+def _d(v):
+    return v.get("Default") if isinstance(v, dict) else v
+
+
+def _ama_date(v):
+    if isinstance(v, (int, float)):
+        return datetime.datetime.fromtimestamp(v / 1000, datetime.timezone.utc).date()
+    return datetime.date.fromisoformat(str(v)[:10])
+
+
+def ama():
+    hits = jcurl(ALG, {"params": "hitsPerPage=1000&query=&attributesToRetrieve=itineraryGroup,slug,region,dayCities,startPortCode,endPortCode&attributesToHighlight="}, ALGH)["hits"]
+    grp = {h["objectID"]: h for h in hits if h.get("itineraryGroup")}
+    ships, off = {}, 0
+    while True:
+        r = jcurl(BLD % ("ship", off) + "&fields=id,name")["results"]
+        for x in r:
+            ships[x["id"]] = re.sub(r"\s*\(.*$", "", x["name"]).strip()
+        off += 100
+        if len(r) < 100:
+            break
+    out, off = [], 0
+    while True:
+        r = jcurl(BLD % ("sail", off) + "&query.data.isEnabled=true&fields=id,data.cruiseCode,data.sailStrtDt,data.sailEndDt,data.ship,data.itineraryGroupList,data.categories,data.status")["results"]
+        for x in r:
+            d = x.get("data") or {}
+            g = next((grp[i["itineraryGroup"]["id"]] for i in d.get("itineraryGroupList") or []
+                      if (i.get("itineraryGroup") or {}).get("id") in grp), None)
+            if not g or d.get("status") != "Active":
+                continue
+            suite = []
+            for c in d.get("categories") or []:
+                if c.get("deck") != "SUITE" or not (c.get("availability") or {}).get("bookable"):
+                    continue
+                for pr in c.get("priceList") or []:
+                    if pr.get("occupancyLevel") == "Double" and _d(pr.get("currency")) == "USD" and (_d(pr.get("saleAmount")) or 0) > 0:
+                        suite.append(_d(pr["saleAmount"]))
+            try:
+                a, b = _ama_date(d["sailStrtDt"]), _ama_date(d["sailEndDt"])
+            except Exception:
+                continue
+            sp, ep = (g.get("startPortCode") or [None])[0], (g.get("endPortCode") or [None])[0]
+            row = {"id": d.get("cruiseCode"), "date": a.isoformat(), "ship": ships.get((d.get("ship") or {}).get("id")),
+                   "grp": g["objectID"], "name": g["itineraryGroup"], "nights": (b - a).days, "from": sp, "to": ep,
+                   "region": g.get("region"), "ports": portcount(g.get("dayCities") or [], sp, ep),
+                   "url": "https://www.amawaterways.com/" + g.get("slug", "").lstrip("/"),
+                   "suite": round(min(suite)) if suite else None}
+            if row["id"] and keep(row):
+                out.append(row)
+        off += 100
+        if len(r) < 100 or off > 20000:
+            break
+    return {"name": "AmaWaterways", "suiteLabel": "suites",
+            "basis": "per person, two sharing, cruise only, as shown on AmaWaterways' site", "sailings": out}
+
+
+# ---------------- Riverside Luxury Cruises ----------------
+RVS_SHIP = {"RVS-MZ": "Riverside Mozart", "RVS-RV": "Riverside Ravel", "RVS-DB": "Riverside Debussy", "RVS-MH": "Riverside Mahler"}
+RVS_PORT = {"VIE": "Vienna", "BUD": "Budapest", "AVN": "Avignon", "PAS": "Passau", "LYO": "Lyon", "AMS": "Amsterdam",
+            "BSL": "Basel", "BEG": "Belgrade", "FRA": "Frankfurt", "NUE": "Nuremberg", "GRG": "Giurgiu", "DUS": "Düsseldorf",
+            "TRI": "Trier", "REG": "Regensburg", "ANR": "Antwerp", "BRU": "Brussels"}
+RVS_RIVER = {"RHONE": "Rhône", "SAONE": "Saône"}
+
+
+def riverside():
+    body = {"dateFromVal": {"local": TODAY.isoformat() + "T00:00:00.0000"},
+            "dateToVal": {"local": "%d-12-31T00:00:00.0000" % (TODAY.year + 3)},
+            "minAvlResultVal": "OK", "minAvlResultCtgVal": "OK",
+            "resParams": {"agencyIdVal": 264, "customerCounts": {"adults": 2}}}  # 264 = Riverside Cruises US (USD)
+    L = jcurl("https://booking.riverside-cruises.com/touchb2c/rest/availability/pkgs?locale=en_US", body,
+              ["content-type: application/json"])
+    out = []
+    for x in L:
+        pk = x.get("pkg") or {}
+        fares = [(c.get("perPersonPrice"), (c.get("ctgInfo") or {}).get("description")) for c in x.get("ctgsVal") or []
+                 if c.get("currency") == "USD" and c.get("avlResultVal") == "OK" and (c.get("perPersonPrice") or 0) > 0]
+        if not fares:
+            continue
+        lo = min(fares)
+        rivers = [RVS_RIVER.get(r, r.title()) for r in pk.get("destinationsVal") or []]
+        row = {"id": pk.get("pkgCode"), "date": x["startDateVal"]["local"][:10], "ship": RVS_SHIP.get(x.get("ship"), x.get("ship")),
+               "name": pk.get("pkgName"), "nights": int(x.get("sailLengthVal") or 0) or None,
+               "from": RVS_PORT.get(x.get("locFrom"), x.get("locFrom")), "to": RVS_PORT.get(x.get("locTo"), x.get("locTo")),
+               "region": " & ".join(rivers) or None, "cat": lo[1], "suite": round(lo[0])}
+        if row["id"] and keep(row):
+            out.append(row)
+    return {"name": "Riverside Luxury Cruises", "suiteLabel": "suites",
+            "basis": "per person, two sharing, as shown on Riverside's booking site", "sailings": out}
+
+
+# ---------------- Viking (river) ----------------
+VIK = "https://www.vikingrivercruises.com"
+VIK_IDS = ("asia/magnificent-mekong asia/wonders-of-india-i asia/wonders-of-india-ii egypt/grand-nile-journey-i egypt/grand-nile-journey-ii "
+           "egypt/pharaohs-pyramids europe/capitals-of-eastern-europe europe/castles-vineyards-and-villages europe/chateaux-rivers-wine "
+           "europe/christmas-along-the-elbe europe/christmas-in-germany europe/christmas-main-moselle europe/christmas-on-the-danube "
+           "europe/christmas-on-the-rhine europe/christmas-on-the-rhine-and-main europe/christmas-rhine-moselle "
+           "europe/christmastime-in-paris-and-normandy europe/cities-light europe/danube-christmas-delights europe/danube-waltz "
+           "europe/elegant-elbe europe/european-sojourn europe/frances-finest europe/grand-european-tour "
+           "europe/grand-european-tour-at-christmas europe/holland-and-belgium europe/holland-belgium-at-christmas "
+           "europe/london-paris-d-day europe/lyon-provence europe/lyon-provence-and-the-rhineland "
+           "europe/oberammergau-innsbruck-and-the-rhine europe/oberammergau-the-passion-play europe/oberammergau-with-salzburg "
+           "europe/paris-heart-normandy europe/paris-swiss-alps europe/passage-eastern-europe europe/portugals-river-gold "
+           "europe/rhine-and-main-explorer europe/rhine-getaway europe/rhine-main-and-danube-odyssey europe/romantic-danube "
+           "europe/tulips-windmills").split()
+VIK_REGION = {"europe": "Europe", "asia": "Asia", "egypt": "Egypt", "mississippi": "Mississippi"}
+
+
+def viking():
+    jar = "/tmp/vik_jar.txt"
+    open(jar, "w").close()
+    page = curl(VIK + "/search-cruises/index.html", jar=jar)
+    ids = sorted(set(re.findall(r"cruise-destinations/([a-z-]+/[a-z0-9-]+)/\d{4}-[a-z0-9-]+/index\.html", page))) or VIK_IDS
+    m = re.search(r'name="__RequestVerificationToken"[^>]*value="([^"]+)"', page)
+    if not m:
+        lk = re.search(r"cruise-destinations/[a-z-]+/[a-z0-9-]+/\d{4}-[a-z0-9-]+/", page)
+        page = curl(VIK + "/" + (lk.group(0) if lk else "cruise-destinations/europe/rhine-getaway/2027-basel-amsterdam/") + "pricing.html", jar=jar)
+        m = re.search(r'name="__RequestVerificationToken"[^>]*value="([^"]+)"', page)
+    tok = m.group(1)
+    best = {}
+    for path in ids:
+        reg, cid = path.split("/")
+        try:
+            d = jcurl(VIK + "/Core/DnPCruiseFullInfo?v=11",
+                      '{ "cruiseId": "%s", "parameters": "", "offerCode": "" }' % cid,
+                      ["content-type: application/json; charset=utf-8", "RequestVerificationToken: " + tok], jar=jar)
+        except Exception:
+            continue
+        for c in d.get("cruises") or []:
+            fares = [s.get("lowestCruisePrice") for s in c.get("stateroomSummary") or [] if s.get("typeName") == "suite" and (s.get("lowestCruisePrice") or 0) > 0]
+            if not fares or c.get("cruiseType") not in (None, "river"):
+                continue
+            ds = c["DepartureDateString"]
+            a = datetime.date(int(ds[:4]), int(ds[4:6]), int(ds[6:8]))
+            nights = None
+            mm = re.search(r"-\s*([A-Z][a-z]{2})\s+(\d+)", c.get("cruiseDuration") or "")
+            if mm:
+                e = datetime.datetime.strptime("%s %s %d" % (mm.group(1), mm.group(2), a.year), "%b %d %Y").date()
+                if e < a:
+                    e = e.replace(year=a.year + 1)
+                nights = (e - a).days
+            fr, to = ((c.get("cruiseDirection") or "") + " to ").split(" to ")[:2]
+            row = {"id": c.get("PackageCode"), "date": a.isoformat(), "ship": c.get("shipType"), "grp": cid,
+                   "name": c.get("CruiseName"), "nights": nights, "from": fr or None, "to": to or None,
+                   "region": VIK_REGION.get(reg, reg.title()),
+                   "url": "%s/cruise-destinations/%s/%s/index.html" % (VIK, reg, cid), "suite": round(min(fares))}
+            if not row["id"] or not keep(row):
+                continue
+            k = (cid, row["date"], row["from"])
+            if k not in best or row["suite"] < best[k]["suite"]:
+                best[k] = row
+    if not best:
+        raise RuntimeError("no Viking fares")
+    return {"name": "Viking River Cruises", "suiteLabel": "suites",
+            "basis": "per person, two sharing, cruise only, as shown on Viking's site", "sailings": list(best.values())}
+
+
 def main(path):
     res = {"updated": TODAY.isoformat(), "source": "Each line's own public booking site", "lines": {}}
     for key, fn in [("celebrity", celebrity), ("celebrityriver", celebrityriver), ("explora", explora), ("rcyc", rcyc),
-                    ("fourseasons", fourseasons), ("scenic", scenic)]:
+                    ("fourseasons", fourseasons), ("scenic", scenic),
+                    ("ama", ama), ("riverside", riverside), ("viking", viking)]:
         try:
             ln = fn()
             ln["sailings"].sort(key=lambda s: (s["date"], s["suite"]))
@@ -328,7 +496,7 @@ def main(path):
     d = os.path.dirname(os.path.abspath(path))
     for key, ln in res["lines"].items():
         small = dict(ln)
-        small["sailings"] = [{k: v for k, v in s.items() if v is not None and k not in ("book",)} for s in ln["sailings"]]
+        small["sailings"] = [{k: v for k, v in s.items() if v is not None and k not in ("book", "url") and not (key == "viking" and k == "grp")} for s in ln["sailings"]]
         json.dump({"updated": res["updated"], "line": key, **small},
                   open(os.path.join(d, "fares-%s.json" % key), "w"), separators=(",", ":"))
 
