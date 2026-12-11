@@ -335,8 +335,10 @@ def ama():
         r = jcurl(BLD % ("sail", off) + "&query.data.isEnabled=true&fields=id,data.cruiseCode,data.sailStrtDt,data.sailEndDt,data.ship,data.itineraryGroupList,data.categories,data.status")["results"]
         for x in r:
             d = x.get("data") or {}
-            g = next((grp[i["itineraryGroup"]["id"]] for i in d.get("itineraryGroupList") or []
-                      if (i.get("itineraryGroup") or {}).get("id") in grp), None)
+            gl = [grp[i["itineraryGroup"]["id"]] for i in d.get("itineraryGroupList") or []
+                  if (i.get("itineraryGroup") or {}).get("id") in grp]
+            # a departure sold as a Christmas Markets sailing is listed under that theme's itinerary group
+            g = next((h for h in gl if "christmas-markets" in (h.get("slug") or "")), gl[0] if gl else None)
             if not g or d.get("status") != "Active":
                 continue
             suite = []
@@ -356,6 +358,11 @@ def ama():
                    "region": g.get("region"), "ports": portcount(g.get("dayCities") or [], sp, ep),
                    "url": "https://www.amawaterways.com/" + g.get("slug", "").lstrip("/"),
                    "suite": round(min(suite)) if suite else None}
+            sl = " ".join(h.get("slug") or "" for h in gl)
+            if "christmas-markets" in (g.get("slug") or ""):
+                row["theme"] = "Christmas Markets"
+            elif "taste-christmas" in sl:
+                row["theme"] = "Taste of Christmas"
             if row["id"] and keep(row):
                 out.append(row)
         off += 100
@@ -498,10 +505,12 @@ def xmas_sailings(key, ln):
         if not riv:
             continue
         # only sailings the line itself sells as Christmas or holiday sailings, starting before markets close (about Dec 23)
-        if not XMAS_KW.search(s.get("name") or "") or (m == 12 and d > 22):
+        if not (XMAS_KW.search(s.get("name") or "") or s.get("theme") == "Christmas Markets") or (m == 12 and d > 22):
             continue
         x = dict(s)
         x["region"] = riv
+        if x.get("theme") == "Christmas Markets" and not XMAS_KW.search(x.get("name") or ""):
+            x["name"] = x["name"] + " (Christmas Markets)"
         out.append(x)
     return out
 
