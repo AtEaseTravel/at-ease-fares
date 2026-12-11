@@ -1,4 +1,4 @@
-/* At Ease Travel: live suite fares for premium lines.
+/* At Ease Travel: live fares for premium lines (ocean: suite fares; river: lowest cabin fare, with the suite fare alongside).
    Put <div data-ae-suites="explora"></div> on a page (celebrity | celebrityriver | explora | rcyc | fourseasons | scenic | ama | riverside | viking).
    Christmas Market river sailings: xmas-scenic | xmas-celebrityriver | xmas-ama | xmas-riverside | xmas-viking (chips are rivers).
    Optional: data-ae-filter="River Cruising" (Scenic product line), data-ae-show="8",
@@ -19,6 +19,8 @@
     viking: 'per person, two sharing, cruise only'
   };
   var UNIT = { celebrity: 'per person', explora: 'per guest', rcyc: 'per person', fourseasons: 'per suite', scenic: 'per person', celebrityriver: 'per person', ama: 'per person', riverside: 'per person', viking: 'per person' };
+  var RIVER = { scenic: 1, celebrityriver: 1, ama: 1, riverside: 1, viking: 1 };
+  var ALLSUITE = { scenic: 1, riverside: 1 };
   var LABEL = { celebrity: 'Retreat suite from', explora: 'Suite from', rcyc: 'Suite from', fourseasons: 'Suite from', scenic: 'Suite from', celebrityriver: 'Suite from', ama: 'Suite from', riverside: 'Suite from', viking: 'Suite from' };
 
   var css = '' +
@@ -79,7 +81,9 @@
     var only = el.getAttribute('data-ae-filter');
     var today = new Date(); today.setHours(0, 0, 0, 0);
     var iso = today.getFullYear() + '-' + ('0' + (today.getMonth() + 1)).slice(-2) + '-' + ('0' + today.getDate()).slice(-2);
-    var all = (data.sailings || []).filter(function (s) { return s.suite && s.date > iso && (!only || s.line === only); });
+    var rv = !!RIVER[line] && !(line === 'scenic' && only === 'Ocean Cruising');
+    var F = function (s) { return rv ? (s.cabin || s.suite) : s.suite; };
+    var all = (data.sailings || []).filter(function (s) { return F(s) && s.date > iso && (!only || s.line === only); });
     if (!all.length) { var hide = el.closest('[data-aesf-section]'); if (hide) hide.style.display = 'none'; return; }
     var counts = {};
     all.forEach(function (s) { if (s.region) counts[s.region] = (counts[s.region] || 0) + 1; });
@@ -103,7 +107,7 @@
       var g = take(imgs); if (g) return g;
       return imgs.length ? imgs[(gi++) % imgs.length] : '';
     }
-    var order = [['best', 'Best of the best', 'bb'], ['lowest', 'Lowest priced', ''], ['value', 'Best value', ''], ['deal', 'Best suite deal', '']];
+    var order = [['best', 'Best of the best', 'bb'], ['lowest', 'Lowest priced', ''], ['value', 'Best value', ''], ['deal', rv ? 'Best deal' : 'Best suite deal', '']];
     var cards = order.filter(function (o) { return pk[o[0]] && by[pk[o[0]].id]; }).map(function (o, n) {
       var x = by[pk[o[0]].id], d = x.date.split('-');
       var meta = MON[+d[1] - 1] + ' ' + (+d[2]) + ', ' + d[0] + ' \u00b7 ' + x.nights + ' nights' + (x.ship ? ' \u00b7 ' + x.ship : '') + (x.ports ? ' \u00b7 ' + x.ports + ' ports' : '');
@@ -112,14 +116,14 @@
       var bg = pic ? ' style="background-image:url(\'' + pic + '\')"' : '';
       return '<a class="aesf-pk ' + o[2] + '" href="' + INTAKE + '" target="_blank" rel="noopener"' + bg + '><span class="aesf-t">' + o[1] + '</span><div class="aesf-c">' +
         '<div class="aesf-h">' + esc(tidy(x.name)) + '</div><div class="aesf-m">' + esc(meta) + '</div>' +
-        '<div class="aesf-p">' + money(x.suite) + '<small>' + UNIT[line] + '</small></div><div class="aesf-w">' + esc(why) + '</div><span class="aesf-g">Price this suite \u2192</span></div></a>';
+        '<div class="aesf-p">' + money(F(x)) + '<small>' + UNIT[line] + '</small></div><div class="aesf-w">' + esc(why) + '</div><span class="aesf-g">' + (rv ? 'Price this sailing' : 'Price this suite') + ' \u2192</span></div></a>';
     }).join('');
     el.innerHTML = '<div class="aesf">' + (cards ? '<div class="aesf-picks" style="--aesf-n:' + (cards.split('class="aesf-pk').length - 1) + '">' + cards + '</div>' : '') + '<div class="aesf-bar"><div class="aesf-chips"></div>' +
-      '<div class="aesf-sort">Sort: <button data-s="soon">Soonest</button><button data-s="night">Best value per night</button><button data-s="low">Lowest suite fare</button></div></div>' +
+      '<div class="aesf-sort">Sort: <button data-s="soon">Soonest</button><button data-s="night">Best value per night</button><button data-s="low">' + (rv ? 'Lowest fare' : 'Lowest suite fare') + '</button></div></div>' +
       '<ul class="aesf-list"></ul><button class="aesf-more" type="button"></button>' +
-      '<p class="aesf-note">' + (line === 'celebrity' ? 'Retreat suite fares' : 'Suite fares') + ' are ' + esc(BASIS[line] || 'as published') +
+      '<p class="aesf-note">' + (rv ? (ALLSUITE[line] ? 'Every cabin on these ships is a suite. Fares' : 'Fares are the lowest available cabin, with the lowest suite shown where one is open. They') : (line === 'celebrity' ? 'Retreat suite fares' : 'Suite fares')) + ' are ' + esc(BASIS[line] || 'as published') +
       ', as shown on the ' + esc(String(data.name).replace(/^The /, '')) + ' site on ' + longDate(data.updated) +
-      '. Suite fares move daily, and I confirm the live price, suite category and any current offers before you book.</p></div>';
+      (rv ? '. Fares move daily, and I confirm the live price, cabin category and any current offers before you book.</p></div>' : '. Suite fares move daily, and I confirm the live price, suite category and any current offers before you book.</p></div>');
     var chips = el.querySelector('.aesf-chips'), list = el.querySelector('.aesf-list'), more = el.querySelector('.aesf-more');
     chips.innerHTML = ['<button class="aesf-chip" data-r="">All</button>'].concat(regions.map(function (r) {
       return '<button class="aesf-chip" data-r="' + esc(r) + '">' + esc(r) + '</button>';
@@ -127,21 +131,23 @@
 
     function draw() {
       var rows = all.filter(function (s) { return !state.region || s.region === state.region; });
-      var low = Math.min.apply(null, rows.map(function (s) { return s.suite; }));
-      var pn = function (s) { return s.nights ? s.suite / s.nights : s.suite; };
+      var low = Math.min.apply(null, rows.map(F));
+      var pn = function (s) { return s.nights ? F(s) / s.nights : F(s); };
       rows = rows.slice().sort(state.sort === 'night' ? function (a, b) { return pn(a) - pn(b) || (a.date < b.date ? -1 : 1); } : state.sort === 'low'
-        ? function (a, b) { return a.suite - b.suite || (a.date < b.date ? -1 : 1); }
-        : function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.suite - b.suite; });
+        ? function (a, b) { return F(a) - F(b) || (a.date < b.date ? -1 : 1); }
+        : function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : F(a) - F(b); });
       list.innerHTML = rows.slice(0, state.n).map(function (s) {
         var d = s.date.split('-');
         var bits = [s.nights ? s.nights + ' nights' : '', s.ship || '',
           s.from ? (!s.to ? 'From ' + tidy(s.from) : s.to !== s.from ? tidy(s.from) + ' to ' + tidy(s.to) : 'Round trip from ' + tidy(s.from)) : '',
-          s.nights ? 'about ' + money(s.suite / s.nights) + ' a night' : ''].filter(Boolean);
-        var extra = (line === 'celebrity' && s.balcony) ? '<i>Veranda from ' + money(s.balcony) + '</i>' : '<i>' + UNIT[line] + '</i>';
+          s.nights ? 'about ' + money(F(s) / s.nights) + ' a night' : ''].filter(Boolean);
+        var extra = (line === 'celebrity' && s.balcony) ? '<i>Veranda from ' + money(s.balcony) + '</i>'
+          : (rv && !ALLSUITE[line] && s.suite && s.suite > F(s)) ? '<i>Suites from ' + money(s.suite) + '</i>'
+          : (rv && ALLSUITE[line]) ? '<i>All-suite ship</i>' : '<i>' + UNIT[line] + '</i>';
         return '<li class="aesf-row"><div class="aesf-dt"><small>' + MON[+d[1] - 1] + '</small><b>' + (+d[2]) + '</b><i>' + d[0] + '</i></div>' +
-          '<div class="aesf-nm"><b>' + esc(tidy(s.name)) + (s.suite === low ? '<span class="aesf-low">Lowest</span>' : '') + '</b><span>' + esc(bits.join(' \u00b7 ')) + '</span></div>' +
-          '<div class="aesf-pr"><small>' + esc(LABEL[line]) + '</small><b>' + money(s.suite) + '</b>' + extra + '</div>' +
-          '<a class="aesf-go" href="' + INTAKE + '" target="_blank" rel="noopener">Price this suite \u2192</a></li>';
+          '<div class="aesf-nm"><b>' + esc(tidy(s.name)) + (F(s) === low ? '<span class="aesf-low">Lowest</span>' : '') + '</b><span>' + esc(bits.join(' \u00b7 ')) + '</span></div>' +
+          '<div class="aesf-pr"><small>' + esc(rv ? 'From' : LABEL[line]) + '</small><b>' + money(F(s)) + '</b>' + extra + '</div>' +
+          '<a class="aesf-go" href="' + INTAKE + '" target="_blank" rel="noopener">' + (rv ? 'Price this sailing' : 'Price this suite') + ' \u2192</a></li>';
       }).join('');
       more.style.display = rows.length > state.n ? '' : 'none';
       more.textContent = 'Show more sailings (' + (rows.length - state.n) + ' more)';

@@ -58,14 +58,15 @@ def pct(vals, v, low_is_good):
     return better / (len(vals) - 1)
 
 
-def picks(sailings):
+def picks(sailings, f="suite"):
     """Four daily picks from one line's sailings (every rule uses only the line's own published fares)."""
-    up = [s for s in sailings if s.get("suite") and s.get("nights")]
+    up = [s for s in sailings if s.get(f) and s.get("nights")]
     if not up:
         return {}
     for s in up:
-        s["pn"] = s["suite"] / s["nights"]
+        s["pn"] = s[f] / s["nights"]
     out, used = {}, set()
+    W = "suite fare" if f == "suite" else "fare"
 
     def take(key, s, why):
         if s:
@@ -77,12 +78,12 @@ def picks(sailings):
     for s in up:
         s["_dup"] = lambda s=s: (s.get("name"), s["date"]) in same
 
-    lo = min(up, key=lambda s: (s["suite"], s["date"]))
-    take("lowest", lo, "The lowest suite fare on any upcoming sailing.")
+    lo = min(up, key=lambda s: (s[f], s["date"]))
+    take("lowest", lo, "The lowest %s on any upcoming sailing." % W)
     week = [s for s in up if s["nights"] >= 7 and s["id"] not in used and not s["_dup"]()] or [s for s in up if s["id"] not in used and not s["_dup"]()]
     if week:
         bv = min(week, key=lambda s: (s["pn"], s["date"]))
-        take("value", bv, "The lowest suite fare per night on a voyage of a week or longer.")
+        take("value", bv, "The lowest %s per night on a voyage of a week or longer." % W)
     # best suite deal: furthest below the usual fare for the same voyage on other dates
     groups = {}
     for s in up:
@@ -91,16 +92,16 @@ def picks(sailings):
     for g in groups.values():
         if len(g) < 3:
             continue
-        fares = sorted(x["suite"] for x in g)
+        fares = sorted(x[f] for x in g)
         med = fares[len(fares) // 2]
         for x in g:
             if x["id"] in used or x["_dup"]():
                 continue
-            d = 1 - x["suite"] / med
+            d = 1 - x[f] / med
             if d > gap:
                 best, gap, bmed = x, d, med
     if best and gap >= 0.08:
-        take("deal", best, "%d%% under the usual suite fare for this voyage on its other dates." % round(gap * 100))
+        take("deal", best, "%d%% under the usual %s for this voyage on its other dates." % (round(gap * 100), W))
         out["deal"]["usual"] = round(bmed)
     # best of the best: strongest mix of nightly price, ports and time on board, a week or longer
     pool = [s for s in up if s["nights"] >= 7 and s["id"] not in used and not s["_dup"]()]
@@ -120,7 +121,7 @@ def picks(sailings):
 
 
 def keep(s):
-    return s["suite"] and s["date"] >= TODAY.isoformat()
+    return (s.get("suite") or s.get("cabin")) and s["date"] >= TODAY.isoformat()
 
 
 # ---------------- Celebrity ----------------
@@ -135,7 +136,7 @@ def celebrity_all():
 
 
 def celebrity():
-    rows = [dict(r) for r in celebrity_all() if not r["river"]]
+    rows = [dict(r) for r in celebrity_all() if not r["river"] and r.get("suite")]
     for r in rows:
         r.pop("river")
     return {"name": "Celebrity Cruises", "suiteLabel": "The Retreat suites",
@@ -170,6 +171,7 @@ def celebrity_raw():
                        "region": (it.get("destination") or {}).get("name"), "ports": portcount(cports, (it.get("departurePort") or {}).get("name")),
                        "suite": round(p["DELUXE"]) if p.get("DELUXE") else None,
                        "balcony": round(p["BALCONY"]) if p.get("BALCONY") else None,
+                       "cabin": round(min(v for v in p.values() if v)) if any(p.values()) else None,
                        "river": bool(set(p) & {"RIVER_VIEW", "RIVER_INFINITE"}) or it["ship"]["name"] in CEL_RIVER}
                 if keep(row):
                     out.append(row)
@@ -293,7 +295,7 @@ def scenic():
             row = {"id": x["departureCode"], "date": x["departureDate"][:10], "ship": nm[3] if x.get("productLine") == "Ocean Cruising" else None, "grp": str(x.get("tourId")), "name": nm[0],
                    "nights": nights, "from": nm[1], "to": nm[2], "line": x.get("productLine"),
                    "region": x.get("productDestination"), "book": x.get("bookNowLink"),
-                   "suite": round(br) if br else None}
+                   "suite": round(br) if br else None, "cabin": round(br) if br else None}  # Scenic river ships are all-suite
             if keep(row) and row["line"] in ("River Cruising", "Ocean Cruising"):
                 out.append(row)
         cursor = (d.get("meta") or {}).get("cursor")
@@ -341,13 +343,15 @@ def ama():
             g = next((h for h in gl if "christmas-markets" in (h.get("slug") or "")), gl[0] if gl else None)
             if not g or d.get("status") != "Active":
                 continue
-            suite = []
+            suite, anyc = [], []
             for c in d.get("categories") or []:
-                if c.get("deck") != "SUITE" or not (c.get("availability") or {}).get("bookable"):
+                if not (c.get("availability") or {}).get("bookable"):
                     continue
                 for pr in c.get("priceList") or []:
                     if pr.get("occupancyLevel") == "Double" and _d(pr.get("currency")) == "USD" and (_d(pr.get("saleAmount")) or 0) > 0:
-                        suite.append(_d(pr["saleAmount"]))
+                        anyc.append(_d(pr["saleAmount"]))
+                        if c.get("deck") == "SUITE":
+                            suite.append(_d(pr["saleAmount"]))
             try:
                 a, b = _ama_date(d["sailStrtDt"]), _ama_date(d["sailEndDt"])
             except Exception:
@@ -357,7 +361,7 @@ def ama():
                    "grp": g["objectID"], "name": g["itineraryGroup"], "nights": (b - a).days, "from": sp, "to": ep,
                    "region": g.get("region"), "ports": portcount(g.get("dayCities") or [], sp, ep),
                    "url": "https://www.amawaterways.com/" + g.get("slug", "").lstrip("/"),
-                   "suite": round(min(suite)) if suite else None}
+                   "suite": round(min(suite)) if suite else None, "cabin": round(min(anyc)) if anyc else None}
             sl = " ".join(h.get("slug") or "" for h in gl)
             if "christmas-markets" in (g.get("slug") or ""):
                 row["theme"] = "Christmas Markets"
@@ -399,7 +403,7 @@ def riverside():
         row = {"id": pk.get("pkgCode"), "date": x["startDateVal"]["local"][:10], "ship": RVS_SHIP.get(x.get("ship"), x.get("ship")),
                "name": pk.get("pkgName"), "nights": int(x.get("sailLengthVal") or 0) or None,
                "from": RVS_PORT.get(x.get("locFrom"), x.get("locFrom")), "to": RVS_PORT.get(x.get("locTo"), x.get("locTo")),
-               "region": " & ".join(rivers) or None, "cat": lo[1], "suite": round(lo[0])}
+               "region": " & ".join(rivers) or None, "cat": lo[1], "suite": round(lo[0]), "cabin": round(lo[0])}  # Riverside ships are all-suite
         if row["id"] and keep(row):
             out.append(row)
     return {"name": "Riverside Luxury Cruises", "suiteLabel": "suites",
@@ -445,7 +449,8 @@ def viking():
             continue
         for c in d.get("cruises") or []:
             fares = [s.get("lowestCruisePrice") for s in c.get("stateroomSummary") or [] if s.get("typeName") == "suite" and (s.get("lowestCruisePrice") or 0) > 0]
-            if not fares or c.get("cruiseType") not in (None, "river"):
+            allf = [s.get("lowestCruisePrice") for s in c.get("stateroomSummary") or [] if (s.get("lowestCruisePrice") or 0) > 0]
+            if not allf or c.get("cruiseType") not in (None, "river"):
                 continue
             ds = c["DepartureDateString"]
             a = datetime.date(int(ds[:4]), int(ds[4:6]), int(ds[6:8]))
@@ -460,11 +465,11 @@ def viking():
             row = {"id": c.get("PackageCode"), "date": a.isoformat(), "ship": c.get("shipType"), "grp": cid,
                    "name": c.get("CruiseName"), "nights": nights, "from": fr or None, "to": to or None,
                    "region": VIK_REGION.get(reg, reg.title()),
-                   "url": "%s/cruise-destinations/%s/%s/index.html" % (VIK, reg, cid), "suite": round(min(fares))}
+                   "url": "%s/cruise-destinations/%s/%s/index.html" % (VIK, reg, cid), "suite": round(min(fares)) if fares else None, "cabin": round(min(allf))}
             if not row["id"] or not keep(row):
                 continue
             k = (cid, row["date"], row["from"])
-            if k not in best or row["suite"] < best[k]["suite"]:
+            if k not in best or row["cabin"] < best[k]["cabin"]:
                 best[k] = row
     if not best:
         raise RuntimeError("no Viking fares")
@@ -522,14 +527,15 @@ def main(path):
                     ("ama", ama), ("riverside", riverside), ("viking", viking)]:
         try:
             ln = fn()
-            ln["sailings"].sort(key=lambda s: (s["date"], s["suite"]))
+            ln["sailings"].sort(key=lambda s: (s["date"], s.get("cabin") or s.get("suite") or 0))
+            F = "cabin" if key in RIVER_LINES else "suite"
             ln["count"] = len(ln["sailings"])
             pk = {}
             if key == "scenic":
                 for lineName, tag in (("River Cruising", "river"), ("Ocean Cruising", "ocean")):
-                    pk[tag] = picks([x for x in ln["sailings"] if x.get("line") == lineName])
+                    pk[tag] = picks([x for x in ln["sailings"] if x.get("line") == lineName], F)
             else:
-                pk = picks(ln["sailings"])
+                pk = picks(ln["sailings"], F)
             ln["picks"] = pk
             res["lines"][key] = ln
             print(key, ln["count"], file=sys.stderr)
@@ -552,7 +558,7 @@ def main(path):
         if key in RIVER_LINES:
             xs = xmas_sailings(key, small)
             json.dump({"updated": res["updated"], "line": "xmas-" + key, "name": ln.get("name"), "basis": ln.get("basis"),
-                       "suiteLabel": ln.get("suiteLabel"), "sailings": xs, "count": len(xs), "picks": picks(xs)},
+                       "suiteLabel": ln.get("suiteLabel"), "sailings": xs, "count": len(xs), "picks": picks(xs, "cabin")},
                       open(os.path.join(d, "fares-xmas-%s.json" % key), "w"), separators=(",", ":"))
 
 
