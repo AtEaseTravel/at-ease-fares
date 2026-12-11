@@ -2,7 +2,7 @@ import re,json,subprocess,datetime,sys,os,time
 os.environ['TZ']='America/New_York'; time.tzset()
 wins=[]
 d=datetime.date.today().replace(day=1)
-for i in range(26):  # monthly windows ~2 years
+for i in range(30):  # monthly windows ~2.5 years (covers newly opened seasons)
     s=d; n=(d.replace(day=28)+datetime.timedelta(days=4)).replace(day=1); e=n-datetime.timedelta(days=1)
     wins.append((s,e)); d=n
 fares={}
