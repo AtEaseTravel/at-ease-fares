@@ -465,6 +465,47 @@ def viking():
             "basis": "per person, two sharing, cruise only, as shown on Viking's site", "sailings": list(best.values())}
 
 
+# ---------------- Christmas Market river sailings (2027-2029, built from the five river feeds) ----------------
+XMAS_KW = re.compile(r"christmas|market|advent|holiday|festive|yule|twixmas|season'?s|merry|noel|new year|auld lang", re.I)
+XMAS_RIV = [("Danube", r"danube|vienna|budapest|passau|nuremberg|regensburg|linz|wachau"),
+            ("Rhine", r"rhine|basel|strasbourg|cologne|amsterdam|holland|belgium|switzerland"),
+            ("Main", r"\bmain\b|w\u00fcrzburg|wurzburg|bamberg|frankfurt"),
+            ("Moselle", r"moselle"), ("Elbe", r"elbe|dresden|prague"), ("Seine", r"seine|paris|normandy")]
+RIVER_LINES = ("scenic", "celebrityriver", "ama", "riverside", "viking")
+
+
+def xmas_river(s):
+    t = " ".join(str(s.get(k) or "") for k in ("name", "region", "from", "to"))
+    hit = [n for n, rx in XMAS_RIV if re.search(rx, t, re.I)]
+    if "Main" in hit and "Rhine" in hit:
+        return "Main & Rhine"
+    if "Danube" in hit and "Main" in hit:
+        return "Danube & Main"
+    if "Moselle" in hit:
+        return "Rhine & Moselle"
+    return hit[0] if hit else None
+
+
+def xmas_sailings(key, ln):
+    out = []
+    for s in ln.get("sailings") or []:
+        if key == "scenic" and s.get("line") != "River Cruising":
+            continue
+        y, m, d = int(s["date"][:4]), int(s["date"][5:7]), int(s["date"][8:10])
+        if not (2027 <= y <= 2029) or not ((m == 11 and d >= 12) or m == 12):
+            continue
+        riv = xmas_river(s)
+        if not riv:
+            continue
+        # only sailings the line itself sells as Christmas or holiday sailings, starting before markets close (about Dec 23)
+        if not XMAS_KW.search(s.get("name") or "") or (m == 12 and d > 22):
+            continue
+        x = dict(s)
+        x["region"] = riv
+        out.append(x)
+    return out
+
+
 def main(path):
     res = {"updated": TODAY.isoformat(), "source": "Each line's own public booking site", "lines": {}}
     for key, fn in [("celebrity", celebrity), ("celebrityriver", celebrityriver), ("explora", explora), ("rcyc", rcyc),
@@ -499,6 +540,11 @@ def main(path):
         small["sailings"] = [{k: v for k, v in s.items() if v is not None and k not in ("book", "url") and not (key == "viking" and k == "grp")} for s in ln["sailings"]]
         json.dump({"updated": res["updated"], "line": key, **small},
                   open(os.path.join(d, "fares-%s.json" % key), "w"), separators=(",", ":"))
+        if key in RIVER_LINES:
+            xs = xmas_sailings(key, small)
+            json.dump({"updated": res["updated"], "line": "xmas-" + key, "name": ln.get("name"), "basis": ln.get("basis"),
+                       "suiteLabel": ln.get("suiteLabel"), "sailings": xs, "count": len(xs), "picks": picks(xs)},
+                      open(os.path.join(d, "fares-xmas-%s.json" % key), "w"), separators=(",", ":"))
 
 
 if __name__ == "__main__":
