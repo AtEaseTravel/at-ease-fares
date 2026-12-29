@@ -67,8 +67,8 @@ for (vid, n), (amt, meta) in base_min.items():
 if bad > len(base_min) * 0.05: fail(f'{bad} of {len(base_min)} starting prices disagree with the cabin-type prices')
 sail = {k: v for k, v in sail.items() if any(v[2]) or any(v[3])}
 
-# package facts (name, nights, ports) from the two-sailor page
-h = pages[2]; pkg = {}
+# package facts (name, nights, ports) from both pages, so a sailing with only a solo cabin left still gets its ports
+h = pages[2] + pages[1]; pkg = {}
 PK = re.compile(r'\{"packageCode":"([0-9A-Z]+)","packageName":"((?:[^"\\]|\\.)*)","startingPrice":\{[^}]*\},"region":"([^"]*)","duration":(\d+)')
 for m in PK.finditer(h):
     code = m.group(1)
